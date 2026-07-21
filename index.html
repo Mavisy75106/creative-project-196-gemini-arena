@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>Gemini 3.6 Flash Family Arena</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0a0a0f;color:#ccc;font-family:'Courier New',monospace;overflow-x:hidden;touch-action:none}
+#ui{position:fixed;top:0;left:0;right:0;z-index:10;background:rgba(10,10,15,.95);border-bottom:1px solid #222;padding:8px 12px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:center}
+#ui h1{font-size:14px;color:#4285F4;margin-right:12px;white-space:nowrap}
+.mbtn{background:#1a1a2e;color:#888;border:1px solid #333;padding:4px 10px;border-radius:4px;cursor:pointer;font-size:11px;font-family:inherit}
+.mbtn.active{color:#fff;border-color:#4285F4;background:#1a2a3e}
+.mbtn:hover{color:#fff}
+#sliders{position:fixed;bottom:0;left:0;right:0;z-index:10;background:rgba(10,10,15,.95);border-top:1px solid #222;padding:8px 12px;display:none;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center}
+.slabel{font-size:10px;color:#666}
+.sinput{width:120px;accent-color:#4285F4}
+.sval{font-size:10px;color:#4285F4;min-width:40px}
+#canvas{display:block;width:100vw;height:100vh}
+#hud{position:fixed;top:50px;right:12px;font-size:10px;color:#444;text-align:right;z-index:5;pointer-events:none}
+#log{position:fixed;bottom:60px;left:12px;font-size:9px;color:#333;z-index:5;max-height:80px;overflow:hidden;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="ui">
+<h1>⚡ GEMINI ARENA</h1>
+<button class="mbtn active" data-mode="0">① SPEC ARENA</button>
+<button class="mbtn" data-mode="1">② BENCH RADAR</button>
+<button class="mbtn" data-mode="2">③ MODEL ROUTER</button>
+<button class="mbtn" data-mode="3">④ PIPELINE</button>
+</div>
+<div id="sliders"></div>
+<canvas id="canvas"></canvas>
+<div id="hud"></div>
+<div id="log"></div>
+<script>
+// Seeded PRNG
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const rng=mulberry32(196);
+function rngF(){return rng()}
+function rngInt(a,b){return a+Math.floor(rngF()*(b-a+1))}
+
+// Models
+const MODELS=[
+  {name:'Flash',color:'#4285F4',desc:'High-performance generalist',latency:'120ms',ctx:'2M',cost:'$$$',coding:92,math:88,vision:85,reason:90,speed:78,costEff:70},
+  {name:'Flash-Lite',color:'#34A853',desc:'Optimized for speed & cost',latency:'45ms',ctx:'128K',cost:'$',coding:72,math:65,vision:60,reason:68,speed:95,costEff:95},
+  {name:'Flash Cyber',color:'#EA4335',desc:'Security-hardened specialist',latency:'180ms',ctx:'256K',cost:'$$',coding:85,math:82,vision:70,reason:88,speed:55,costEff:50}
+];
+
+const TASKS=[
+  {name:'Python Bug Fix',route:0,reason:'Code structure analysis'},
+  {name:'Math Proof',route:0,reason:'Complex reasoning needed'},
+  {name:'Image Caption',route:0,reason:'Multimodal fusion'},
+  {name:'JSON Parse',route:1,reason:'Latency-critical'},
+  {name:'Text Summarize',route:1,reason:'High throughput'},
+  {name:'Email Reply',route:1,reason:'Low-cost batch'},
+  {name:'Prompt Inject',route:2,reason:'Security sandbox'},
+  {name:'SQL Escape',route:2,reason:'Injection defense'},
+  {name:'XSS Detect',route:2,reason:'Pattern matching'},
+  {name:'Token Optimize',route:1,reason:'Speed priority'},
+  {name:'Type Check',route:0,reason:'Deep code analysis'},
+  {name:'Hash Verify',route:2,reason:'Crypto workflow'}
+];
+
+let mode=0,swipeStart=0,particles=[];
+const canvas=document.getElementById('canvas');
+const ctx=canvas.getContext('2d');
+let W,H;
+
+function resize(){
+  W=canvas.width=window.innerWidth;
+  H=canvas.height=window.innerHeight;
+}
+resize();
+window.addEventListener('resize',resize);
+
+// Mode buttons
+document.querySelectorAll('.mbtn').forEach(b=>{
+  b.addEventListener('click',()=>{
+    document.querySelectorAll('.mbtn').forEach(m=>m.classList.remove('active'));
+    b.classList.add('active');
+    mode=parseInt(b.dataset.mode);
+    particles=[];
+    updateSliders();
+    initParticles();
+  });
+});
+
+// Touch swipe
+canvas.addEventListener('touchstart',e=>{
+  swipeStart=e.touches[0].clientX;
+},{passive:true});
+canvas.addEventListener('touchend',e=>{
+  const d=e.changedTouches[0].clientX-swipeStart;
+  if(Math.abs(d)>60){
+    if(d>0)mode=Math.max(0,mode-1);
+    else mode=Math.min(3,mode+1);
+    document.querySelectorAll('.mbtn').forEach(m=>m.classList.remove('active'));
+    document.querySelectorAll('.mbtn')[mode].classList.add('active');
+    particles=[];
+    updateSliders();
+    initParticles();
+  }
+},{passive:true});
+
+// Slider mode
+let reqRate=100,costModel=0,overload=false;
+function updateSliders(){
+  const s=document.getElementById('sliders');
+  s.style.display=mode===3?'flex':'none';
+  if(mode===3){
+    s.innerHTML=`
+      <span class="slabel">Requests/hr:</span>
+      <input class="sinput" type="range" min="10" max="10000" value="${reqRate}" id="reqSlider">
+      <span class="sval" id="reqVal">${reqRate}</span>
+      <span class="slabel">Model:</span>
+      <select id="costModel" class="sinput">
+        <option value="0">Flash</option>
+        <option value="1">Flash-Lite</option>
+        <option value="2">Flash Cyber</option>
+      </select>
+      <span class="sval" id="costVal"></span>
+    `;
+    document.getElementById('reqSlider').addEventListener('input',e=>{
+      reqRate=parseInt(e.target.value);
+      document.getElementById('reqVal').textContent=reqRate;
+      updateCost();
+    });
+    document.getElementById('costModel').addEventListener('change',e=>{
+      costModel=parseInt(e.target.value);
+      updateCost();
+    });
+    updateCost();
+  }
+}
+function updateCost(){
+  const costs=[0.0035,0.0007,0.0020];
+  const monthly=(costs[costModel]*reqRate*24*30).toFixed(0);
+  const el=document.getElementById('costVal');
+  if(el)el.textContent='$'+monthly;
+}
+
+function logMsg(m){
+  const l=document.getElementById('log');
+  l.innerHTML=m+'<br>'+l.innerHTML;
+  if(l.children.length>5)l.removeChild(l.lastChild);
+}
+
+// Particle class
+class Particle{
+  constructor(x,y,tgtX,tgtY,col,sz){
+    this.x=x;this.y=y;this.tgtX=tgtX;this.tgtY=tgtY;
+    this.col=col;this.sz=sz||2;this.vx=(rngF()-.5)*2;
+    this.vy=(rngF()-.5)*2;this.life=1;this.trail=[];
+  }
+  update(){
+    this.trail.push({x:this.x,y:this.y});
+    if(this.trail.length>8)this.trail.shift();
+    const dx=this.tgtX-this.x,dy=this.tgtY-this.y;
+    const d=Math.sqrt(dx*dx+dy*dy);
+    if(d<5){this.life-=.05;return;}
+    this.vx+=dx/d*.3+this.vx*.1;
+    this.vy+=dy/d*.3+this.vy*.1;
+    this.vx*=.92;this.vy*=.92;
+    this.x+=this.vx;this.y+=this.vy;
+  }
+  draw(){
+    if(this.life<=0)return;
+    ctx.globalAlpha=this.life*.6;
+    ctx.fillStyle=this.col;
+    for(let i=0;i<this.trail.length;i++){
+      const t=this.trail[i];
+      ctx.globalAlpha=this.life*.6*(i/this.trail.length)*.3;
+      ctx.beginPath();ctx.arc(t.x,t.y,this.sz*.5,0,Math.PI*2);ctx.fill();
+    }
+    ctx.globalAlpha=this.life;
+    ctx.beginPath();ctx.arc(this.x,this.y,this.sz,0,Math.PI*2);
+    ctx.shadowBlur=10;ctx.shadowColor=this.col;ctx.fill();
+    ctx.shadowBlur=0;
+  }
+}
+
+function initParticles(){
+  for(let i=0;i<30;i++){
+    const m=rngInt(0,2);
+    const px=100+rngF()*(W-200),py=100+rngF()*(H-200);
+    let tx,ty;
+    if(mode===2){
+      tx=W*.3+rngF()*W*.4;ty=H*.3+rngF()*H*.4;
+    } else if(mode===0){
+      tx=W*.15+m*W*.28;ty=H*.2+rngF()*H*.2;
+    } else if(mode===1){
+      const cx=W/2,cy=H/2,r=Math.min(W,H)*.25;
+      const a=rngF()*Math.PI*2;
+      tx=cx+Math.cos(a)*r;ty=cy+Math.sin(a)*r;
+    } else {
+      tx=W*.2+rngF()*W*.6;ty=H*.15+rngF()*H*.15;
+    }
+    particles.push(new Particle(px,py,tx,ty,MODELS[m].color,2+rngF()*2));
+  }
+}
+
+// Draw grid background
+function drawGrid(){
+  ctx.strokeStyle='#151520';ctx.lineWidth=1;
+  const g=40;
+  for(let x=0;x<W;x+=g){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke();}
+  for(let y=0;y<H;y+=g){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();}
+}
+
+// Mode 0: Spec Arena
+function drawSpecArena(time){
+  const cardW=Math.min(280,W/3-40);
+  const startX=(W-cardW*3-20)/2;
+  const startY=H*.1;
+  const stats=['latency','context','cost'];
+  const statsData=[[120,1,3],[45,1,1],[180,1,2]];
+  const statLabels=['Latency','Context Window','Cost'];
+
+  MODELS.forEach((m,i)=>{
+    const cx=startX+i*(cardW+20);
+    const cy=startY;
+
+    // Card bg
+    ctx.fillStyle='rgba(20,20,30,.8)';
+    ctx.strokeStyle=m.color+'40';ctx.lineWidth=1;
+    ctx.beginPath();
+    const r=8;
+    ctx.roundRect(cx,cy,cardW,H*.55,r);ctx.fill();ctx.stroke();
+
+    // Glow
+    ctx.shadowBlur=20;ctx.shadowColor=m.color;
+    ctx.strokeStyle=m.color+'60';ctx.stroke();ctx.shadowBlur=0;
+
+    // Title
+    ctx.fillStyle=m.color;ctx.font='bold 16px monospace';
+    ctx.fillText(m.name,cx+12,cy+28);
+    ctx.fillStyle='#555';ctx.font='10px monospace';
+    ctx.fillText(m.desc,cx+12,cy+44);
+
+    // Spec bars
+     let by=cy+60;
+     const barVals=[.3,.85,.4];
+     stats.forEach((s,j)=>{
+       const barW=cardW-24;
+       ctx.fillStyle='#1a1a2e';ctx.fillRect(cx+12,by,barW,16);
+       ctx.fillStyle=m.color;
+       ctx.fillRect(cx+12,by,barW*barVals[j],16);
+       ctx.fillStyle='#888';ctx.font='9px monospace';
+       ctx.fillText(statLabels[j],cx+12,by-3);
+       by+=22;
+     });
+
+    // Animated particles orbiting
+    for(let p=0;p<8;p++){
+      const a=time*.001+p*Math.PI/4;
+      const ox=cx+cardW/2+Math.cos(a)*(cardW*.6);
+      const oy=cy+H*.275+Math.sin(a)*(H*.25);
+      ctx.globalAlpha=.4;ctx.fillStyle=m.color;
+      ctx.beginPath();ctx.arc(ox,oy,2,0,Math.PI*2);ctx.fill();
+    }
+    ctx.globalAlpha=1;
+  });
+}
+
+// Mode 1: Benchmark Radar
+function drawBenchmarkRadar(time){
+  const cx=W/2,cy=H/2;
+  const R=Math.min(W,H)*.3;
+  const dims=['Coding','Math','Vision','Reasoning','Speed','Cost'];
+  const data=[
+    [92,88,85,90,78,70],
+    [72,65,60,68,95,95],
+    [85,82,70,88,55,50]
+  ];
+
+  // Draw axes
+  for(let d=0;d<6;d++){
+    const a=d*Math.PI/3-Math.PI/2;
+    for(let r=1;r<=5;r++){
+      const rad=r*R/5;
+      ctx.strokeStyle='#1a1a2e';ctx.lineWidth=1;
+      ctx.beginPath();
+      for(let p=0;p<6;p++){
+        const pa=p*Math.PI/3-Math.PI/2;
+        const px=cx+Math.cos(pa)*rad,py=cy+Math.sin(pa)*rad;
+        p===0?ctx.moveTo(px,py):ctx.lineTo(px,py);
+      }
+      ctx.closePath();ctx.stroke();
+    }
+  }
+
+  // Axis lines
+  for(let d=0;d<6;d++){
+    const a=d*Math.PI/3-Math.PI/2;
+    ctx.strokeStyle='#333';ctx.lineWidth=1;
+    ctx.beginPath();ctx.moveTo(cx,cy);
+    ctx.lineTo(cx+Math.cos(a)*R,cy+Math.sin(a)*R);
+    ctx.stroke();
+
+    // Labels
+    ctx.fillStyle='#666';ctx.font='10px monospace';
+    ctx.fillText(dims[d],cx+Math.cos(a)*(R+16)-10,cy+Math.sin(a)*(R+16));
+  }
+
+  // Draw data polygons
+  MODELS.forEach((m,mi)=>{
+    ctx.strokeStyle=m.color+'cc';ctx.lineWidth=2;
+    ctx.fillStyle=m.color+'15';
+    ctx.beginPath();
+    data[mi].forEach((v,d)=>{
+      const a=d*Math.PI/3-Math.PI/2;
+      const rad=v/100*R;
+      const px=cx+Math.cos(a)*rad,py=cy+Math.sin(a)*rad;
+      d===0?ctx.moveTo(px,py):ctx.lineTo(px,py);
+    });
+    ctx.closePath();ctx.fill();ctx.stroke();
+
+    // Dots
+    data[mi].forEach((v,d)=>{
+      const a=d*Math.PI/3-Math.PI/2;
+      const rad=v/100*R;
+      const px=cx+Math.cos(a)*rad,py=cy+Math.sin(a)*rad;
+      ctx.fillStyle=m.color;ctx.shadowBlur=8;ctx.shadowColor=m.color;
+      ctx.beginPath();ctx.arc(px,py,4,0,Math.PI*2);ctx.fill();
+      ctx.shadowBlur=0;
+    });
+  });
+
+  // Legend
+  const ly=H*.85;
+  MODELS.forEach((m,i)=>{
+    const lx=W*.2+i*W*.2;
+    ctx.fillStyle=m.color;ctx.beginPath();ctx.arc(lx,ly,6,0,Math.PI*2);ctx.fill();
+    ctx.fillStyle='#888';ctx.font='10px monospace';ctx.fillText(m.name,lx+10,ly+4);
+  });
+}
+
+// Mode 2: Model Router
+function drawModelRouter(time){
+  const taskNodes=TASKS.map((t,i)=>{
+    const a=i*Math.PI*2/TASKS.length-Math.PI/2;
+    const r=Math.min(W,H)*.3;
+    return{...t,x:W/2+Math.cos(a)*r,y:H/2+Math.sin(a)*r};
+  });
+
+  // Model target zones
+  const targetZones=MODELS.map((m,i)=>({
+    x:W/2+Math.cos(i*Math.PI*2/3)*Math.min(W,H)*.12,
+    y:H/2+Math.sin(i*Math.PI*2/3)*Math.min(W,H)*.12,
+    ...m
+  }));
+
+  // Draw connections from task nodes to targets
+  targetZones.forEach(tz=>{
+    ctx.strokeStyle=tz.color+'15';ctx.lineWidth=1;
+    ctx.beginPath();
+    ctx.arc(tz.x,tz.y,60,0,Math.PI*2);ctx.stroke();
+    ctx.fillStyle=tz.color+'40';ctx.font='bold 12px monospace';
+    ctx.fillText(tz.name,tz.x-25,tz.y-70);
+  });
+
+  // Draw task nodes
+  taskNodes.forEach(tn=>{
+    const isHovered=mouseX>tn.x-30&&mouseX<tn.x+30&&mouseY>tn.y-10&&mouseY<tn.y+10;
+    ctx.fillStyle=isHovered?'#333':'#1a1a2e';
+    ctx.strokeStyle=MODELS[tn.route].color+'80';
+    ctx.lineWidth=1;
+    ctx.beginPath();ctx.arc(tn.x,tn.y,25,0,Math.PI*2);ctx.fill();ctx.stroke();
+    ctx.fillStyle='#aaa';ctx.font='8px monospace';
+    ctx.textAlign='center';
+    ctx.fillText(tn.name,tn.x,tn.y+3);
+    ctx.textAlign='left';
+    if(isHovered){
+      ctx.fillStyle='#fff';ctx.font='9px monospace';
+      ctx.fillText(MODELS[tn.route].name,tn.x+30,tn.y);
+      ctx.fillStyle='#666';ctx.fillText(tn.reason,tn.x+30,tn.y+14);
+    }
+  });
+
+  // Animated particles
+  if(overload)particles=[];
+  if(particles.length<100){
+    const tn=taskNodes[rngInt(0,taskNodes.length-1)];
+    const tz=targetZones[tn.route];
+    particles.push(new Particle(tn.x,tn.y,tz.x,tz.y,MODELS[tn.route].color,1.5));
+  }
+}
+
+// Mode 3: Deployment Pipeline
+function drawPipeline(time){
+  const stages=['Input','Tokenize','Model Select','Inference','Output'];
+  const stageX=[];
+  const sx=W/2-stages.length*60;
+
+  stages.forEach((s,i)=>{
+    const x=sx+i*120;
+    const y=H*.35;
+    stageX.push(x);
+
+    // Stage box
+    const pulse=Math.sin(time*.003+i)*.1+.9;
+    ctx.globalAlpha=pulse;
+    ctx.fillStyle='#1a1a2e';ctx.strokeStyle='#444';ctx.lineWidth=1;
+    ctx.beginPath();ctx.roundRect(x-40,y-20,80,40,6);ctx.fill();ctx.stroke();
+    ctx.globalAlpha=1;
+
+    ctx.fillStyle='#fff';ctx.font='10px monospace';ctx.textAlign='center';
+    ctx.fillText(s,x,y+4);ctx.textAlign='left';
+  });
+
+  // Arrows between stages
+  for(let i=0;i<stageX.length-1;i++){
+    ctx.strokeStyle='#555';ctx.lineWidth=2;
+    ctx.beginPath();
+    ctx.moveTo(stageX[i]+40,(H*.35)-5);
+    ctx.lineTo(stageX[i+1]-40,(H*.35)-5);
+    ctx.stroke();
+    // Arrowhead
+    ctx.fillStyle='#555';
+    ctx.beginPath();
+    ctx.moveTo(stageX[i+1]-40,(H*.35)-10);
+    ctx.lineTo(stageX[i+1]-30,(H*.35)-5);
+    ctx.lineTo(stageX[i+1]-40,(H*.35));
+    ctx.fill();
+  }
+
+  // Model selection decision tree
+  const dx=W/2,dy=H*.55;
+  ctx.fillStyle='#888';ctx.font='11px monospace';ctx.textAlign='center';
+  ctx.fillText('Model Selection:',dx,dy-30);
+
+  MODELS.forEach((m,i)=>{
+    const bx=dx-200+i*130;
+    const by=dy-10;
+    ctx.fillStyle=m.color+'20';ctx.strokeStyle=m.color+'60';
+    ctx.lineWidth=1;
+    ctx.beginPath();ctx.roundRect(bx-45,by,90,50,6);ctx.fill();ctx.stroke();
+    ctx.fillStyle=m.color;ctx.font='11px monospace';
+    ctx.fillText(m.name,bx,by+18);
+    ctx.fillStyle='#888';ctx.font='8px monospace';
+    ctx.fillText(m.latency,bx,by+32);
+  });
+  ctx.textAlign='left';
+
+  // Cost calculator
+  const costs=[0.0035,0.0007,0.0020];
+  const totalCost=costs[0]*reqRate*24*30;
+  const totalCost2=costs[1]*reqRate*24*30;
+  const totalCost3=costs[2]*reqRate*24*30;
+  const maxCost=Math.max(totalCost,totalCost2,totalCost3,1);
+
+  ctx.fillStyle='#888';ctx.font='11px monospace';
+  ctx.fillText('Monthly Cost (at '+reqRate+' req/hr):',W*.1,H*.85);
+
+  MODELS.forEach((m,i)=>{
+    const bx=W*.1;const by=H*.88+i*20;
+    const barW=(costs[i]*reqRate*24*30)/maxCost*300;
+    ctx.fillStyle='#1a1a2e';ctx.fillRect(bx,by,300,14);
+    ctx.fillStyle=m.color;ctx.fillRect(bx,by,barW,14);
+    ctx.fillStyle=m.color;ctx.font='9px monospace';
+    ctx.fillText('$'+Math.round(costs[i]*reqRate*24*30),bx+305,by+12);
+  });
+
+  // Particles flowing through pipeline
+  if(particles.length<50){
+    const sn=rngInt(0,stages.length-1);
+    const sp=new Particle(stageX[sn],H*.35,stageX[Math.min(sn+1,stages.length-1)],H*.35,
+      mode===3?MODELS[costModel].color:'#4285F4',1);
+    particles.push(sp);
+  }
+}
+
+// Mouse tracking for hover
+let mouseX=0,mouseY=0;
+canvas.addEventListener('mousemove',e=>{mouseX=e.clientX;mouseY=e.clientY;});
+
+// Crisis mode: overload toggle
+canvas.addEventListener('dblclick',()=>{
+  overload=!overload;
+  particles=[];
+  logMsg(overload?'⚡ OVERLOAD MODE ON':'Overload mode off');
+});
+
+// Main loop
+let lastTime=0;
+function animate(time){
+  ctx.clearRect(0,0,W,H);
+  drawGrid();
+
+  // Update & draw particles
+  particles=particles.filter(p=>p.life>0);
+  particles.forEach(p=>{p.update();p.draw();});
+  ctx.globalAlpha=1;
+
+  // Spawn new particles
+  const spawnRate=mode===2?(overload?3:1):2;
+  if(rngF()<spawnRate*.3)initParticles();
+
+  switch(mode){
+    case 0:drawSpecArena(time);break;
+    case 1:drawBenchmarkRadar(time);break;
+    case 2:drawModelRouter(time);break;
+    case 3:drawPipeline(time);break;
+  }
+
+  // HUD
+  document.getElementById('hud').innerHTML=
+    `MODE: ${['SPEC','RADAR','ROUTER','PIPELINE'][mode]}<br>`+
+    `PARTICLES: ${particles.length}<br>`+
+    `TASKS: ${TASKS.length}<br>`+
+    (overload?'<span style="color:#EA4335">OVERLOAD</span>':'');
+
+  requestAnimationFrame(animate);
+}
+
+initParticles();
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
